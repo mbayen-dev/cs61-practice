@@ -72,7 +72,8 @@ struct io61_tester {
     void binary_file(std::string_view name, size_t size, unsigned seed = 0);
 
     // Stop the test by killing the command after `limit` seconds
-    // (default 10 seconds)
+    // (default 10 seconds; commands using the stdio version of IO61 get at
+    // least 60 seconds)
     void set_time_limit(double limit);
 
     // Stop the test if the command writes more than `limit` bytes to any one

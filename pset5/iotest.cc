@@ -348,6 +348,9 @@ std::string io61_tester::library_dir(const std::string& library) const {
 //    is true, the programs run under `strace`, and their output moves to the
 //    test directory. Fails the test if the command fails.
 io61_tester::timing io61_tester::execute(const std::string& library) {
+    // The stdio library can be slow, especially on macOS, so it gets at
+    // least 60 seconds
+    double time_limit = library == "stdio" ? std::max(time_limit_, 60.0) : time_limit_;
     std::string libdir = library_dir(library);
     std::string path_env = (libdir.empty() ? "" : libdir + ":") + test_dir_
         + "/bin:" + (getenv("PATH") ? getenv("PATH") : "/usr/bin:/bin");
@@ -416,19 +419,20 @@ io61_tester::timing io61_tester::execute(const std::string& library) {
     sa.sa_handler = wake;
     sigaction(SIGALRM, &sa, nullptr);
     struct itimerval timer = {};
-    timer.it_value.tv_sec = time_t(time_limit_);
-    timer.it_value.tv_usec = suseconds_t((time_limit_ - time_t(time_limit_)) * 1e6) + 1;
+    timer.it_value.tv_sec = time_t(time_limit);
+    timer.it_value.tv_usec = suseconds_t((time_limit - time_t(time_limit)) * 1e6) + 1;
     timer.it_interval.tv_usec = 10000;
     setitimer(ITIMER_REAL, &timer, nullptr);
+    std::string with = library.empty() ? "" : " (with IO61=" + library + ")";
     int status;
     struct rusage ru;
     while (wait4(child, &status, 0, &ru) < 0) {
-        if (errno == EINTR && now() - start_time >= time_limit_) {
+        if (errno == EINTR && now() - start_time >= time_limit) {
             kill(-child, SIGKILL);
             if (strace_) {
                 collect_traces();
             }
-            fail("command did not exit within the time limit");
+            fail("command did not exit within the time limit" + with);
         } else if (errno != EINTR) {
             fail("lost track of command");
         }
@@ -452,7 +456,6 @@ io61_tester::timing io61_tester::execute(const std::string& library) {
     kill(-child, SIGKILL);
 
     // Check for failure
-    std::string with = library.empty() ? "" : " (with IO61=" + library + ")";
     int exit_status = WIFEXITED(status) ? WEXITSTATUS(status) : 0;
     // `bash` reports a signal that killed a command as status 128 + signal
     int sig = 0;

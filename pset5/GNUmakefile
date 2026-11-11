@@ -1,16 +1,25 @@
 PROGRAMS := $(patsubst %.cc,%,$(filter-out singleslot-% slow-% stdio-% syscall-% io61.cc,$(wildcard *61.cc)))
-# Tests run programs from `bin`. `bin/NAME61` links to `NAME61`, and
-# `bin/LIBRARY/NAME61` is `NAME61` built with a different IO61 library, for
-# `IO61=LIBRARY`.
+# Tests run programs from `bin`; `bin/LIBRARY` holds versions for `IO61=LIBRARY`
 BINLINKS = $(patsubst %,bin/%,$(PROGRAMS) $(HELPERS))
 STDIOPROGRAMS = $(patsubst %,bin/stdio/%,$(PROGRAMS))
 SLOWPROGRAMS = $(patsubst %,bin/slow/%,$(PROGRAMS))
 SYSCALLPROGRAMS = $(patsubst %,bin/syscall/%,$(PROGRAMS))
+# A slow pipe reader for tests
+TESTHELPERS = bin/syscall-carefulblockcat61
 
-TESTS = $(patsubst %.cc,%,$(sort $(wildcard t/*.cc)))
-SPECIALTESTS = $(patsubst %.cc,%,$(sort $(wildcard tt/*.cc)))
-TORTURETESTS = $(patsubst %.cc,%,$(sort $(wildcard torture/*.cc)))
+# Tests run in pset phase order (by name prefix), with performance tests last
+PHASEGROUPS = cat read write block varblock pipe scatter seek reverse stride dev
+LASTGROUPS = perf secret
+testgroup = $(strip $(foreach t,$(2),$(if $(filter $(1)-%,$(notdir $(t))),$(t))))
+phaseorder = $(strip $(foreach g,$(PHASEGROUPS),$(call testgroup,$(g),$(1))) \
+	$(foreach t,$(1),$(if $(filter $(addsuffix -%,$(PHASEGROUPS) $(LASTGROUPS)),$(notdir $(t))),,$(t))) \
+	$(foreach g,$(LASTGROUPS),$(call testgroup,$(g),$(1))))
+
+TESTS := $(call phaseorder,$(patsubst %.cc,%,$(sort $(wildcard t/*.cc))))
+SPECIALTESTS := $(patsubst %.cc,%,$(sort $(wildcard tt/*.cc)))
+TORTURETESTS := $(call phaseorder,$(patsubst %.cc,%,$(sort $(wildcard torture/*.cc))))
 ALLTESTS = $(TESTS) $(SPECIALTESTS) $(TORTURETESTS)
+PERFTESTS = $(foreach g,$(LASTGROUPS),$(call testgroup,$(g),$(TESTS) $(TORTURETESTS)))
 
 all: programs stdio $(TESTS) $(TORTURETESTS)
 
@@ -19,6 +28,7 @@ O ?= 2
 -include build/rules.mk
 
 special: $(SPECIALTESTS)
+torture: $(TORTURETESTS)
 
 %.o: %.cc $(BUILDSTAMP)
 	$(call run,$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(DEPCFLAGS) $(O) -o $@ -c,COMPILE,$<)
@@ -46,6 +56,9 @@ $(BINLINKS): bin/%: %
 	@mkdir -p $(@D)
 	@ln -sf ../$* $@
 
+bin/syscall-carefulblockcat61: bin/syscall/carefulblockcat61
+	@ln -sf syscall/carefulblockcat61 $@
+
 # Tests are built without sanitizers
 TESTCXXFLAGS = $(filter-out -fsanitize% -fno-sanitize%,$(CXXFLAGS))
 
@@ -58,17 +71,13 @@ $(patsubst %,%.o,$(ALLTESTS)): %.o: %.cc iotest.hh $(BUILDSTAMP)
 $(ALLTESTS): %: %.o iotest.o
 	$(call run,$(CXX) $(TESTCXXFLAGS) $(O) -o $@ $^ $(LDFLAGS) $(LIBS),LINK $@)
 
-programs: $(PROGRAMS) $(HELPERS) $(BINLINKS)
+programs: $(PROGRAMS) $(HELPERS) $(BINLINKS) $(TESTHELPERS)
 stdio: $(STDIOPROGRAMS)
 slow: $(SLOWPROGRAMS)
 syscall: $(SYSCALLPROGRAMS)
 
-# `$(call colorecho,COLOR,TEXT)` prints TEXT, in bold color COLOR if
-# standard output is a terminal. `$(call runtests,TESTS[,MESSAGE])` runs each
-# test in TESTS, one at a time, printing a green line if it passes and a red
-# line if it fails, then prints MESSAGE if all tests passed. It stops at the
-# first failure unless `make -k` is given. (`make -j` builds tests in parallel,
-# but they always run one at a time, since many tests measure performance.)
+# `$(call runtests,TESTS[,MESSAGE])` runs TESTS one at a time, stopping at the
+# first failure unless `make -k` is given
 colorecho = if [ -t 1 -a -t 2 ]; then printf '\033[1;$(1)m%s\033[m\n' "$(2)"; else echo "$(2)"; fi
 runtests = @if [ -z "$(1)" ]; then echo "*** No matching tests" 1>&2; exit 1; fi; \
 	f=0; for t in $(1); do ./$$t; s=$$?; \
@@ -79,7 +88,9 @@ runtests = @if [ -z "$(1)" ]; then echo "*** No matching tests" 1>&2; exit 1; fi
 CHECKDEPS = programs stdio
 
 check: $(CHECKDEPS) $(TESTS) $(TORTURETESTS)
-	$(call runtests,$(TESTS) $(TORTURETESTS),All tests passed)
+	$(call runtests,$(call phaseorder,$(TESTS) $(TORTURETESTS)),All tests passed)
+check-perf: $(CHECKDEPS) $(PERFTESTS)
+	$(call runtests,$(PERFTESTS))
 check-default: $(CHECKDEPS) $(TESTS)
 	$(call runtests,$(TESTS))
 check-special: $(CHECKDEPS) $(SPECIALTESTS)
@@ -87,8 +98,7 @@ check-special: $(CHECKDEPS) $(SPECIALTESTS)
 check-torture: $(CHECKDEPS) $(TORTURETESTS)
 	$(call runtests,$(TORTURETESTS))
 
-# `make check-NAME` runs the tests in t/, tt/, and torture/ whose names start
-# with NAME
+# `make check-NAME` runs the tests whose names start with NAME
 PERCENT := %
 .SECONDEXPANSION:
 check-t/%: $(CHECKDEPS) $$(filter t/$$*$$(PERCENT),$$(TESTS))
@@ -109,7 +119,8 @@ clean-main:
 distclean: clean
 
 .PRECIOUS: %.o
-.PHONY: all programs stdio slow syscall special clean clean-main distclean \
-	check check-default check-special check-torture \
+.PHONY: all programs stdio slow syscall special torture \
+	clean clean-main distclean \
+	check check-default check-special check-torture check-perf \
 	check-% check-t/% check-tt/% check-torture/%
 export CACHE STRACE NOSTDIO TRIALS MAXTIME TMP V
